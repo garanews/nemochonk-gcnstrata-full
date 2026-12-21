@@ -1,0 +1,8 @@
+{"port": 8010, "prompt_tokens": 251948, "cached": 0, "comp": 1024, "wall": 155.2, "finish": "length", "tag": "solo-8010-out1024", "pp_tps": 1718, "tg_tps_last": null, "tg_tps_max": null, "mtp_acc": 0.5445916114790287}
+{"port": 8010, "prompt_tokens": 252021, "cached": 0, "comp": 2332, "wall": 170.5, "finish": "stop", "tag": "solo-8010-out4096", "pp_tps": 1672, "tg_tps_last": 121.2, "tg_tps_max": 126.8, "mtp_acc": 0.5044839325749398}
+{"port": 8010, "prompt_tokens": 252174, "cached": 0, "comp": 2311, "wall": 176.5, "finish": "stop", "tag": "solo-8010-out8192", "pp_tps": 1609, "tg_tps_last": 119.9, "tg_tps_max": 122.5, "mtp_acc": 0.48142709738868167}
+{"port": 8010, "prompt_tokens": 252142, "cached": 0, "comp": 2603, "wall": 181.6, "finish": "stop", "tag": "solo-8010-out16384", "pp_tps": 1577, "tg_tps_last": 122.8, "tg_tps_max": 124.0, "mtp_acc": 0.5099815522466729}
+{"port": 8011, "prompt_tokens": 251987, "cached": 0, "comp": 1024, "wall": 169.8, "finish": "length", "tag": "solo-8011-out1024", "pp_tps": 1566, "tg_tps_last": null, "tg_tps_max": null, "mtp_acc": 0.5123239436619719}
+{"port": 8011, "prompt_tokens": 252127, "cached": 0, "comp": 3173, "wall": 198.8, "finish": "stop", "tag": "solo-8011-out4096", "pp_tps": 1459, "tg_tps_last": 125.0, "tg_tps_max": 127.1, "mtp_acc": 0.5405583967504344}
+{"port": 8011, "prompt_tokens": 251905, "cached": 0, "comp": 2663, "wall": 201.9, "finish": "stop", "tag": "solo-8011-out8192", "pp_tps": 1404, "tg_tps_last": 121.4, "tg_tps_max": 123.0, "mtp_acc": 0.5037561036684612}
+{"port": 8011, "prompt_tokens": 251949, "cached": 0, "comp": 2659, "wall": 204.3, "finish": "stop", "tag": "solo-8011-out16384", "pp_tps": 1385, "tg_tps_last": 121.5, "tg_tps_max": 124.9, "mtp_acc": 0.5032873612427754}

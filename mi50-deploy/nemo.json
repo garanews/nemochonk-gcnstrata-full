@@ -1,0 +1,11 @@
+{
+ "arch": "nemo",
+ "exe": "/qualified-strata",
+ "model_name": "mistral-5-nano",
+ "model": "/models/NemoChonk-Q8_0.gguf",
+ "context": 500000,
+ "bind": "0.0.0.0",
+ "port": 8080,
+ "vision": "/models/vision/vision.safetensors",
+ "vision_gpu": "/opt/pixtral/pixtral.so"
+}

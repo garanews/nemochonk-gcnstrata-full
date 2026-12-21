@@ -1,0 +1,52 @@
+services:
+  nemo-a:
+    image: gcn-nemo:local
+    container_name: strata-nemo-a
+    build: {context: /home/toriai/gcn-nemo, dockerfile: Dockerfile}
+    devices: [/dev/kfd, /dev/dri/renderD128, /dev/dri/renderD129, /dev/dri/renderD130, /dev/dri/renderD131]
+    group_add: ["44", "993"]
+    cap_add: ["SYS_NICE"]
+    init: true
+    cpuset: "0-7,16-23"
+    command: ["numactl","--membind=1","--cpunodebind=1","python3","-m","serve.nemo","--config","/configs/nemo.json"]
+    shm_size: 32g
+    ports: ["8010:8080"]
+    volumes:
+      - /home/toriai/gcnstrata:/work:ro
+      - /home/toriai/gcnstrata/build-nemo/strata-nemo:/qualified-strata:ro
+      - /home/toriai/gcn-nemo/nemo.json:/configs/nemo.json:ro
+      - /mnt/p6/models/nemochonk:/models:ro
+      - /home/toriai/gcn-nemo/.api:/secrets/.api:ro
+      - /home/toriai/gcnstrata/build-nemo/pixtral.so:/opt/pixtral/pixtral.so:ro
+      - nemo-state:/state
+    ulimits:
+      memlock: {soft: -1, hard: -1}
+    restart: unless-stopped
+    env_file: /home/toriai/gcn-nemo/.env
+  nemo-b:
+    image: gcn-nemo:local
+    container_name: strata-nemo-b
+    devices: [/dev/kfd, /dev/dri/renderD132, /dev/dri/renderD133, /dev/dri/renderD134, /dev/dri/renderD135]
+    group_add: ["44", "993"]
+    cap_add: ["SYS_NICE"]
+    init: true
+    cpuset: "8-15,24-31"
+    shm_size: 32g
+    ports: ["8011:8080"]
+    volumes:
+      - /home/toriai/gcnstrata:/work:ro
+      - /home/toriai/gcnstrata/build-nemo/strata-nemo:/qualified-strata:ro
+      - /home/toriai/gcn-nemo/nemo.json:/configs/nemo.json:ro
+      - /mnt/p6/models/nemochonk:/models:ro
+      - /home/toriai/gcn-nemo/.api:/secrets/.api:ro
+      - /home/toriai/gcnstrata/build-nemo/pixtral.so:/opt/pixtral/pixtral.so:ro
+      - nemo-state:/state
+      - /home/toriai/gcn-nemo/wait-a-loaded.sh:/usr/local/bin/wait-a-loaded.sh:ro
+    command: ["numactl","--membind=3","--cpunodebind=3","bash","/usr/local/bin/wait-a-loaded.sh"]
+    ulimits:
+      memlock: {soft: -1, hard: -1}
+    restart: unless-stopped
+    env_file: /home/toriai/gcn-nemo/.env
+    depends_on: [nemo-a]
+volumes:
+  nemo-state:
