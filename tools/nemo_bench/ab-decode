@@ -1,0 +1,39 @@
+#!/bin/bash
+# ab-decode OUTDIR SIZES TOKENS ROUNDS ARM...     (run inside `stratactl lab run`)
+#   ARM = BUILD[:ENV=V,ENV2=V]  where BUILD is ~/strata-rd/builds/BUILD (nemo-build)
+# Arms alternate per round; each arm is a fresh engine with its own tree's
+# QUALIFIED flags (env.sh) plus the optional ENV overrides. Extra: DEC2_ARGS
+# (e.g. "--cold"), APIMODE=1/GREEDY=1, DEC_CTX. Writes OUTDIR/armI.jsonl
+# (+ .eng/.err) and a summary table OUTDIR/summary.txt; appends one progress
+# line per finished arm to $STRATA_PROGRESS.
+set -euo pipefail
+R=${STRATA_RD:-$HOME/strata-rd}; B=$R/bin
+out=$1 sizes=$2 tokens=$3 rounds=$4; shift 4
+snap=()
+if [[ -n ${DEC_SNAPSHOTS:-} ]]; then
+  : "${STRATA_PROGRESS:?lab run only}"
+  "$B/labctl" df --need "${SNAP_GIB:-9}"
+  snap=(--snapshots "$DEC_SNAPSHOTS")
+fi
+mkdir -p "$out"
+for r in $(seq "$rounds"); do i=0
+  for arm in "$@"; do i=$((i+1)); tree=${arm%%:*}; envs=""; [[ $arm == *:* ]] && envs=${arm#*:}
+    ( set -e; cd "$R/builds/$tree/src"; . "$B/env.sh" "$R/builds/$tree/src"
+      for kv in ${envs//,/ }; do export "$kv"; done
+      DEC_STDERR="$out/arm$i.jsonl.eng" python3 -B "$B/dec2.py" "$p" ./native/strata-nemo "a$i.r$r" "$sizes" "$tokens" "${snap[@]}" ${DEC2_ARGS:-} >> "$out/arm$i.jsonl" 2>> "$out/arm$i.jsonl.err" )
+    echo "ab-decode $arm round $r rc=$?" >> "${STRATA_PROGRESS:-/dev/null}"
+  done
+done
+python3 - "$out" "$@" > "$out/summary.txt" <<'PY'
+import json,sys,collections
+out=sys.argv[1]; arms=sys.argv[2:]
+for i,a in enumerate(arms,1):
+    by=collections.defaultdict(list)
+    for l in open(f'{out}/arm{i}.jsonl'):
+        try: r=json.loads(l); by[r['n']].append(r)
+        except Exception: pass
+    for n,v in sorted(by.items()):
+        f=lambda k:[x[k] for x in v]
+        print(f"arm{i} {a:40s} n={n:6d} tps={f('tps')} hit={f('hit_ms')} miss={f('miss_ms')} acc={f('acc')} dig={sorted(set(f('digest')))} prefill={sorted(set(f('prefill_mode')))}")
+PY
+cat "$out/summary.txt"

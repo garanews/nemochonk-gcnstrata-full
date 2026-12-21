@@ -1,0 +1,37 @@
+#!/bin/bash
+# live SUITE BUILD SEED OUT [CTX]     AgentOps live suite against a lab server (run inside `stratactl lab run`)
+#   SUITE: high | api | adv  (tasks, limits and qualification files as in the D4-D8 qualification)
+#   BUILD: ~/strata-rd/builds/BUILD (its own adapter and QUALIFIED flags); CTX default 350000.
+set -euo pipefail
+R=${STRATA_RD:-$HOME/strata-rd}; B=$R/bin; K=${AGENTOPS_KIT:-$R/inputs/agentops-kit-20261220}
+suite=$1 build=$2 seed=$3 out=$4 ctx=${5:-350000}
+image=sha256:e760829a2fc65d6e416556a993c2b13aba7abe55fb034c39f434ce18cf49b4e5
+case $suite in
+  high) harness=$K/harness-high; qual=$K/qual-high; tasks=stream-usage,admission,cache-audit,retry-debug; mt=4096;  mo=16384;;
+  api)  harness=$K/harness-api;  qual=$K/qual-api;  tasks=stream-usage,admission,cache-audit,retry-debug; mt=8192;  mo=24576;;
+  adv)  harness=$K/harness-high; qual=$K/qual-adv;  tasks=prefix-arena,spec-journal,batch-plan,trace-rollup; mt=12288; mo=24576;;
+  *) echo "suite must be high, api or adv" >&2; exit 2;;
+esac
+tree=$R/builds/$build/src; [[ ! -e $out ]]; mkdir -p "$(dirname "$out")"
+cd "$tree"; . "$B/env.sh" "$tree"; export NEMO_MTP=1 NEMO_DRAFT_STATS=1; unset NEMO_STATE_TEST NEMO_CHAIN_TIMES
+# D9: optional RAM state cache for the lab server (production sets it from the release JSON).
+[ -n "${RAM_CACHE_MIB:-}" ] && export NEMO_RAM_MIB=$RAM_CACHE_MIB
+umask 077
+commit=$(python3 -c "import json;print(json.load(open('$R/builds/$build/BUILD.json')).get('source_commit') or '')" 2>/dev/null || true)
+{ printf '%s\n' "ctx=$ctx" "ram_cache_mib=${RAM_CACHE_MIB:-0}" 'model=mistral-5-nano' 'weights=dd96f7cb789fe9096604dbefa5b8efb31926c3746e04facdc7b254f126d34fd0'; for k in ${!NEMO_@}; do echo "$k=${!k}"; done; sha256sum serve/nemo/*.py; } > "$out.policy"
+printf '{"source_commit":"%s","elf_sha256":"%s","config_sha256":"%s"}\n' "$commit" "$(sha256sum native/strata-nemo|cut -c1-64)" "$(sha256sum "$out.policy"|cut -c1-64)" > "$out.id"
+trap 'if [[ -n ${server:-} ]]; then kill "$server" || :; wait "$server" || :; fi' EXIT
+coproc CHAT { exec python3 -B -m serve.nemo --engine ./native/strata-nemo --model "$p" --ctx "$ctx" --port 18080 2>&1; }
+server=$CHAT_PID
+read -rt 360 ready <&"${CHAT[0]}"; echo "$ready"; [[ $ready == 'NemoChonk ready on port 18080' ]]
+rc=0
+python3 -B "$harness/harness.py" live --image "$image" --tasks "$tasks" --base-url http://127.0.0.1:18080/v1 --allow-no-key \
+  --identity "$out.id" --qualification "$qual/qualification.json" --model mistral-5-nano --reasoning-effort high --seed "$seed" \
+  --max-tokens $mt --max-output-tokens $mo --request-timeout 1800 --task-timeout 7200 --out "$out" || rc=$?
+python3 -B - "$out" <<'PY'
+import json,sys
+r=json.load(open(sys.argv[1]+'/run.json'))
+for t in r['results']: print(t['task_id'],t['status'],t['reason'],t['ttcr_s'],t.get('totals'),t['tool_calls'],len(t['turns']))
+PY
+echo "live $suite $build $seed rc=$rc" >> "${STRATA_PROGRESS:-/dev/null}"
+exit $rc

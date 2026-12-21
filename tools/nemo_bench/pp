@@ -1,0 +1,12 @@
+#!/bin/bash
+# pp OUT SIZES REPS ARM...   cold prefill t/s with D/J state digests (run inside `stratactl lab run`)
+#   ARM = BUILD[:ENV=V,...]; PP_CTX sets the engine context (default 350000).
+set -uo pipefail
+R=${STRATA_RD:-$HOME/strata-rd}; B=$R/bin
+out=$1 sizes=$2 reps=$3; shift 3; mkdir -p "$(dirname "$out")"
+for arm in "$@"; do tree=${arm%%:*}; envs=""; [[ $arm == *:* ]] && envs=${arm#*:}
+  ( set -e; cd "$R/builds/$tree/src"; . "$B/env.sh" "$R/builds/$tree/src"; export NEMO_STATE_TEST=1
+    for kv in ${envs//,/ }; do export "$kv"; done
+    python3 -B "$B/ppbench.py" "$p" ./native/strata-nemo "$sizes" "$reps" "$out.$tree.err" | sed "s/^{/{\"arm\":\"$arm\",/" >> "$out" )
+  echo "pp $arm rc=$?" >> "${STRATA_PROGRESS:-/dev/null}"
+done

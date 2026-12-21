@@ -1,0 +1,10 @@
+#!/bin/bash
+# install   (run on NC Lab inside a GCNStrata checkout) — installs the lab tools of
+# this checkout into amude:~/strata-rd/bin and records the source commit.
+set -euo pipefail
+ssh_conf=${STRATA_SSH_CONF:-$HOME/.config/strata-mi50-lain/ssh.conf}
+top=$(git rev-parse --show-toplevel); cd "$top"
+[[ -z $(git status --porcelain tools/lab tools/nemo_bench) ]] || { echo "commit tools/lab and tools/nemo_bench first" >&2; exit 1; }
+tar -czf - tools/lab/nemo-build tools/lab/env.sh tools/nemo_bench/dec2.py tools/nemo_bench/snapcache.py tools/nemo_bench/ppbench.py \
+    tools/nemo_bench/ab-decode tools/nemo_bench/pp tools/nemo_bench/live tools/nemo_bench/ramcheck.py tools/nemo_bench/ramreplay.py tools/nemo_bench/ramfault.py |
+  ssh -F "$ssh_conf" amude "bash -c 'set -e; d=\$(mktemp -d); tar xzf - -C \$d; mkdir -p ~/strata-rd/bin; for f in \$d/tools/lab/* \$d/tools/nemo_bench/*; do install -m 755 \$f ~/strata-rd/bin/; done; chmod 644 ~/strata-rd/bin/env.sh; echo $(git rev-parse HEAD) > ~/strata-rd/bin/VERSION; rm -rf \$d; ls ~/strata-rd/bin'"

@@ -1,0 +1,54 @@
+#!/bin/bash
+# nemo-build NAME [--replace] < source.tar.gz
+#
+# Builds strata-nemo on amude from a complete source tree read from stdin
+# (as produced by tools/lab/push-build: tracked + untracked-not-ignored files
+# of a GCNStrata checkout). No skeleton copies, no per-build dependency
+# downloads:
+#   ~/strata-rd/builds/NAME/src           the source tree
+#   ~/strata-rd/builds/NAME/src/native    out-of-source CMake build dir
+#   ~/strata-rd/builds/NAME/BUILD.json    source identity, flags, ELF sha256
+# llama.cpp/ggml comes from the shared immutable checkout under
+# ~/strata-rd/cache/deps (STRATA_GGML_DIR); strata-nemo itself does not link it.
+# -fuse-cuid=none makes the ELF independent of the build path (single TU,
+# no RDC), so identical sources give identical ELFs in any directory.
+# Environment: SOURCE_COMMIT / SOURCE_DIRTY / SOURCE_DIFF_SHA256 are recorded
+# when provided by push-build.
+set -euo pipefail
+umask 022
+R=${STRATA_RD:-$HOME/strata-rd}
+name=${1:?usage: nemo-build NAME [--replace] < source.tar.gz}
+[[ $name =~ ^[A-Za-z0-9._-]+$ ]] || { echo "invalid build name" >&2; exit 2; }
+B=$R/builds/$name
+GGML=$R/cache/deps/llama.cpp-3cf03257
+ROCM_CLANG=/opt/rocm/core-7.14/lib/llvm/bin/clang++
+if [[ -e $B ]]; then
+  [[ ${2:-} == --replace ]] || { echo "build $name exists (use --replace)" >&2; exit 3; }
+  chmod -R u+w "$B"; rm -rf "$B"
+fi
+[[ -d $GGML ]] || { echo "missing shared ggml checkout $GGML" >&2; exit 4; }
+mkdir -p "$B/src"
+tar xzf - -C "$B/src"
+[[ -f $B/src/CMakeLists.txt && -f $B/src/src/nemo/main.hip ]] || { echo "not a GCNStrata tree" >&2; exit 5; }
+tree_sha=$(cd "$B/src" && find . -type f ! -path './native/*' -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-64)
+export CCACHE_DIR=$R/cache/ccache
+t0=$(date +%s)
+cmake -S "$B/src" -B "$B/src/native" -DCMAKE_BUILD_TYPE=Release -DSTRATA_HIP_GFX906=ON \
+  -DCMAKE_HIP_ARCHITECTURES=gfx906 -DCMAKE_HIP_COMPILER=$ROCM_CLANG -DCMAKE_PREFIX_PATH=/opt/rocm \
+  -DCMAKE_HIP_PLATFORM=amd -DSTRATA_GGML_DIR="$GGML" -DCMAKE_HIP_FLAGS=-fuse-cuid=none \
+  -DCMAKE_HIP_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache > "$B/configure.log" 2>&1 \
+  || { tail -20 "$B/configure.log" >&2; exit 6; }
+make -C "$B/src/native" -j16 strata-nemo > "$B/build.log" 2>&1 || { grep -iE 'error' "$B/build.log" | head -30 >&2; exit 7; }
+elf=$(sha256sum "$B/src/native/strata-nemo" | cut -c1-64)
+# Lab inputs are not part of the source tree; link the shared corpus where the
+# historical harnesses expect it (cwd-relative `book`).
+[[ -e $R/inputs/corpus/book.txt && ! -e $B/src/book ]] && ln -s "$R/inputs/corpus/book.txt" "$B/src/book"
+python3 - "$B/BUILD.json" <<PY
+import json,sys,os
+json.dump(dict(name="$name", built_utc=__import__('time').strftime('%Y-%m-%dT%H:%M:%SZ',__import__('time').gmtime()),
+  source_commit=os.environ.get('SOURCE_COMMIT'), source_dirty=os.environ.get('SOURCE_DIRTY'),
+  source_diff_sha256=os.environ.get('SOURCE_DIFF_SHA256'), source_tree_sha256="$tree_sha",
+  elf_sha256="$elf", ggml_dir="$GGML", hip_flags="-fuse-cuid=none", seconds=$(( $(date +%s)-t0 )),
+  tool="nemo-build/1"), open(sys.argv[1],'w'), indent=1)
+PY
+echo "$name $elf"

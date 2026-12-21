@@ -1,0 +1,119 @@
+<!doctype html><html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NemoChonk Monitor</title><style>
+:root{--bg:#0f1418;--card:#171e24;--ink:#e8edf2;--mut:#8fa0ad;--ok:#39c07f;--warn:#e0a63c;--bad:#e05c5c;--line:#242e36}
+@media(prefers-color-scheme:light){:root{--bg:#f4f6f8;--card:#fff;--ink:#18222b;--mut:#5b6b78;--line:#dde4ea}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,'Segoe UI',sans-serif;padding:18px}
+h1{font-size:17px;margin:0 0 2px}.sub{color:var(--mut);font-size:12px;margin-bottom:14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;max-width:1100px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.card b{display:block;font-size:11px;color:var(--mut);font-weight:500;text-transform:uppercase;letter-spacing:.04em}
+.card .v{font-size:20px;font-weight:650;margin-top:2px}.card .d{font-size:11px;color:var(--mut)}
+.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+table{border-collapse:collapse;width:100%;max-width:1100px;margin-top:14px;font-variant-numeric:tabular-nums}
+th,td{padding:6px 10px;border-bottom:1px solid var(--line);text-align:right}th:first-child,td:first-child{text-align:left}
+th{color:var(--mut);font-weight:500;font-size:11px;text-transform:uppercase}
+.bar{height:6px;border-radius:3px;background:var(--line);width:120px;display:inline-block;vertical-align:middle}
+.bar i{display:block;height:100%;border-radius:3px;background:var(--ok)}
+#keybox{position:fixed;inset:0;background:rgba(0,0,0,.55);display:none;align-items:center;justify-content:center}
+#keybox div{background:var(--card);padding:18px;border-radius:12px;width:min(380px,90vw)}
+input{width:100%;padding:8px;margin:8px 0;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+button{padding:8px 14px;border-radius:8px;border:0;background:var(--ok);color:#fff;font-weight:600;cursor:pointer}
+#foot{color:var(--mut);font-size:11px;margin-top:12px}
+</style></head><body>
+<h1>NemoChonk Nano 95B-A7B — Monitor</h1>
+<div class="sub" id="head">…</div>
+<div class="grid">
+ <div class="card"><b>Model state</b><div class="v" id="state">–</div><div class="d" id="phase"></div></div>
+ <div class="card"><b>Tốc độ suy luận</b><div class="v" id="tg">–</div><div class="d" id="tgd"></div></div>
+ <div class="card"><b>Prefill</b><div class="v" id="pp">–</div><div class="d" id="ppd"></div></div>
+ <div class="card"><b>Context fill (hiện tại)</b><div class="v" id="fill">–</div><div class="d" id="fillctx"></div></div>
+ <div class="card"><b>MTP accept</b><div class="v" id="mtp">–</div><div class="d" id="mtpd">drafts accepted / offered</div></div>
+ <div class="card"><b>Requests (tổng)</b><div class="v" id="tot">–</div><div class="d" id="lasttok"></div></div>
+</div>
+<table><thead><tr><th>Card</th><th>GPU load</th><th>VRAM</th><th>Nhiệt độ</th><th>Power</th></tr></thead><tbody id="gt"></tbody></table>
+<div class="grid" style="margin-top:12px">
+ <div class="card"><b>Model</b><div class="v" id="a-model" style="font-size:15px">–</div><div class="d" id="a-ctx"></div></div>
+ <div class="card"><b>Engine</b><div class="v" id="a-eng" style="font-size:15px">–</div><div class="d" id="a-build"></div></div>
+ <div class="card"><b>Speculation</b><div class="v" id="a-mtp" style="font-size:13px">–</div><div class="d">MTP/chain — bản GCNStrata</div></div>
+ <div class="card"><b>KV cache</b><div class="v" id="a-kv" style="font-size:13px">–</div><div class="d" id="a-vis"></div></div>
+</div>
+<table><thead><tr><th>Time</th><th>Status</th><th>Prompt</th><th>Reused</th><th>Output</th><th>Prefill t/s</th><th>Decode t/s</th><th>VRAM hit</th><th>Duration</th></tr></thead><tbody id="rq"></tbody></table>
+<div id="foot">SysRAM: – · cập nhật –</div>
+<div id="keybox"><div><b>API key</b><input id="k" type="password" placeholder="STRATA_API_KEY"><button onclick="savek()">Lưu</button></div></div>
+<script>
+function getKey(){try{return JSON.parse(localStorage.getItem('nemo.key'))||''}catch(e){return localStorage.getItem('nemo.key')||''}}
+function savek(){localStorage.setItem('nemo.key',JSON.stringify(document.getElementById('k').value));location.reload()}
+async function j(u,auth){const h={};if(auth){const k=getKey();if(k)h.Authorization='Bearer '+k}
+ const r=await fetch(u,{headers:h});if(r.status==401)throw 401;return r.json()}
+const fmtN=n=>(n==null?'–':Number(n).toLocaleString())
+function tile(id,v,cls){const e=document.getElementById(id);e.textContent=v;e.className='v '+(cls||'')}
+function fmtGB(b){return (b/1073741824).toFixed(1)}
+let prev=null, estPP=null;
+async function tick(){
+ try{
+  const H=await j('/health',false);
+  document.getElementById('head').textContent=(H.model||'')+' · ctx '+(H.max_context||0).toLocaleString()+' · images: '+(H.images?'text+image':'text')+' · '+(H.loaded?'engine loaded':'chưa load');
+  const M=await j('/metrics',true), G=await j('/api-gpu',true);
+  const ctx=(M.engine&&M.engine.context)||H.max_context||0;
+  const st=(M.live&&M.live.state)||'idle', busy=st!=='idle';
+  const lp=(M.live&&M.live.progress)||null;
+  const rec=(M.recent&&M.recent[0])||null;
+  const now=Date.now();
+  tile('state',busy?'ĐANG CHẠY':'Idle',busy?'warn':'ok');
+  document.getElementById('phase').textContent=lp?('phase: '+lp.phase+' · running '+M.live.running+' · queued '+M.live.queued):(rec?('rảnh · request lúc '+new Date(rec.t*1000).toLocaleTimeString()):'');
+  // ---- Tốc độ suy luận: live tg_tps (think/decode) -> fallback engine [DONE] gần nhất
+  if(lp&&(lp.phase==='decode'||lp.phase==='think')&&lp.tg_tps)tile('tg',lp.tg_tps+' t/s','warn'),document.getElementById('tgd').textContent='live · generated '+fmtN(lp.generated);
+  else if(rec&&rec.tg_tps)tile('tg',rec.tg_tps+' t/s',rec.state==='DONE'?'':'bad'),document.getElementById('tgd').textContent='request gần nhất (engine)';
+  else{tile('tg','–');document.getElementById('tgd').textContent='chưa có dữ liệu';}
+  // ---- Prefill: live ước lượng từ cursor -> fallback pp_tps engine gần nhất
+  if(lp&&lp.phase==='prefill'&&lp.position!=null&&prev&&prev.lp&&prev.lp.phase==='prefill'&&lp.position>prev.lp.position){
+    const dt=(now-prev.t)/1000; if(dt>0.2&&dt<8)estPP=Math.round((lp.position-prev.lp.position)/dt);}
+  if(lp&&lp.phase==='prefill'&&estPP!=null){tile('pp',estPP+' t/s','warn');document.getElementById('ppd').textContent='đang mồi '+fmtN(lp.position)+'/'+fmtN(lp.prompt||lp.position);}
+  else if(rec&&rec.pp_tps){tile('pp',rec.pp_tps+' t/s');document.getElementById('ppd').textContent='request gần nhất (engine)';}
+  else{tile('pp','–');document.getElementById('ppd').textContent='chưa có dữ liệu';}
+  // ---- Context fill: hiện tại khi chạy; idle = 0% + dòng request cuối
+  if(lp){const used=lp.phase==='prefill'?(lp.position||0):((lp.prompt||0)+(lp.generated||0));
+    const pc=ctx?Math.round(100*used/ctx):0;tile('fill',pc+'%',pc>85?'bad':'');
+    document.getElementById('fillctx').textContent=used.toLocaleString()+' / '+ctx.toLocaleString()+' tok'+(lp.reused?' · reused '+fmtN(lp.reused):'');}
+  else if(rec){tile('fill','0%');const last=((rec.prompt||0)+(rec.out||0));
+    document.getElementById('fillctx').textContent='idle · cuối: vào '+fmtN(rec.prompt)+' / ra '+fmtN(rec.out)+' ('+(ctx?Math.round(100*last/ctx):0)+'% ctx)';}
+  else{tile('fill','–');document.getElementById('fillctx').textContent='';}
+  // ---- MTP: live -> recent
+  const acc=(lp&&lp.drafts_offered)?[lp.drafts_accepted,lp.drafts_offered]:(rec&&rec.mtp&&rec.mtp[1]?rec.mtp:null);
+  if(acc)tile('mtp',Math.round(100*acc[0]/acc[1])+'%');
+  if(rec&&rec.mtp)document.getElementById('mtpd').textContent=fmtN(rec.mtp[0])+' / '+fmtN(rec.mtp[1]);
+  tile('tot',(M.totals&&M.totals.requests)||0);
+  if(rec)document.getElementById('lasttok').textContent='in '+fmtN(rec.prompt)+' · ra '+fmtN(rec.out)+' · reused '+fmtN(rec.reused);
+  try{
+    const I=await j('/api-info',true);
+    document.getElementById('a-model').textContent=I.model||'–';
+    document.getElementById('a-ctx').textContent='ctx '+(I.context||0).toLocaleString();
+    document.getElementById('a-eng').textContent=(I.engine||'').split('/').pop();
+    document.getElementById('a-build').textContent='build '+(I.engine_build||'?');
+    document.getElementById('a-mtp').textContent=(I.mtp||'').split(' (')[0];
+    document.getElementById('a-kv').textContent=(I.kv||'').split(' (')[0];
+    document.getElementById('a-vis').textContent='vision: '+(I.vision?'bật (text+image)':'tắt');
+    const tb2=document.getElementById('rq');tb2.innerHTML='';
+    (M.recent||[]).forEach(r=>{const tr=document.createElement('tr');
+      const hit=r.prompt?Math.round(100*(r.reused||0)/r.prompt):0;
+      tr.innerHTML='<td>'+new Date(r.t*1000).toLocaleTimeString()+'</td>'
+       +'<td>'+(r.state==='DONE'?'<span class=ok>done</span>':'<span class=bad>'+r.state+'</span>')+'</td>'
+       +'<td>'+fmtN(r.prompt)+'</td><td>'+fmtN(r.reused)+(r.mode&&r.mode!=='cold'?' ('+r.mode+')':'')+'</td><td>'+fmtN(r.out)+'</td>'
+       +'<td>'+fmtN(r.pp_tps)+'</td><td>'+fmtN(r.tg_tps)+'</td><td>'+hit+'%</td><td>'+r.dur_s+' s</td>';
+      tb2.appendChild(tr)});
+  }catch(e){}
+  const tb=document.getElementById('gt');tb.innerHTML='';
+  (G.gpus||[]).forEach((g,i)=>{const pct=g.busy||0;const tr=document.createElement('tr');
+    tr.innerHTML='<td>'+g.dev.replace('renderD','GPU ')+ ' · '+i+'</td>'
+     +'<td>'+pct+'% <span class=bar><i style="width:'+pct+'%;background:'+(pct>90?'var(--bad)':'var(--ok)')+'"></i></span></td>'
+     +'<td>'+fmtGB(g.vram_used||0)+' / '+fmtGB(g.vram_total||0)+' GiB</td>'
+     +'<td>'+(g.temp_c!=null?g.temp_c+'°C':'–')+'</td><td>'+(g.power_w!=null?g.power_w+' W':'–')+'</td>';
+    tb.appendChild(tr)});
+  const m=G.mem||{};
+  if(m.memtotal_kb)document.getElementById('foot').textContent='SysRAM: '+fmtGB((m.memtotal_kb-(m.memavailable_kb||0))*1024)+' / '+fmtGB(m.memtotal_kb*1024)+' GiB dùng · cập nhật '+new Date().toLocaleTimeString();
+  prev={t:now,lp:lp};
+ }catch(e){if(e==401){document.getElementById('keybox').style.display='flex'}else tile('state','lỗi kết nối','bad')}
+}
+tick();setInterval(tick,2500);
+</script></body></html>
