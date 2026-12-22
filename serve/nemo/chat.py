@@ -147,14 +147,9 @@ def render(tok, request, ctx, images=None):
     require(not continuing or messages[-1].get('role') == 'assistant', 'expected final assistant prefix')
     require(not generation or messages[-1].get('role') != 'assistant', 'unexpected final assistant message')
     effort = request.get('reasoning_effort')
-    if isinstance(effort, str):
-        effort = effort.lower().strip()
-    if effort in ('low', 'high', 'max'):
-        pass
-    elif effort in ('none', 'minimal', 'off', 'false'):
-        effort = 'low'
-    else:
+    if effort is None:
         effort = 'high'
+    require(effort in ('low', 'high', 'max'), 'reasoning_effort must be low, high or max')
     tools = tools_for(request)
     ids = [tok.bos]
 
@@ -228,7 +223,10 @@ def render(tok, request, ctx, images=None):
                     entries = []
                 require(isinstance(entries, list))
                 calls.extend(entries)
-            require(calls or len(ids) > start, 'empty assistant message')
+            if not calls and len(ids) == start:
+                text(' ')   # deploy patch 2026-12-22: Copilot/Hermes resend blank assistant
+                             # turns after aborts or reasoning-only replies (empty content);
+                             # render a one-space turn instead of failing the whole batch 400
             for call in calls:
                 fn = function(call)
                 key = call.get('id')
