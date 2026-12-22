@@ -146,10 +146,11 @@ def render(tok, request, ctx, images=None):
         continuing |= prefix
     require(not continuing or messages[-1].get('role') == 'assistant', 'expected final assistant prefix')
     require(not generation or messages[-1].get('role') != 'assistant', 'unexpected final assistant message')
-    effort = request.get('reasoning_effort')
-    if effort is None:
-        effort = 'high'
-    require(effort in ('low', 'high', 'max'), 'reasoning_effort must be low, high or max')
+    effort = request.get('reasoning_effort')          # deploy patch 22/12 effort-normalize
+    if isinstance(effort, str):
+        effort = effort.lower().strip()
+    if effort not in ('low', 'high', 'max'):
+        effort = 'low' if effort in ('none', 'minimal', 'off', 'false') else 'high'
     tools = tools_for(request)
     ids = [tok.bos]
 

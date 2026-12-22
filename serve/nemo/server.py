@@ -164,8 +164,9 @@ def finite_number(value):
 
 
 def options(req, ctx, size):
-    require(not ('max_tokens' in req and 'max_completion_tokens' in req), 'conflicting token limits')
-    limit = req.get('max_completion_tokens', req.get('max_tokens'))
+    limit = req.get('max_completion_tokens')          # deploy patch 22/12 limit-tolerant
+    if limit is None:
+        limit = req.get('max_tokens')
     if limit is None:
         limit = ctx - size
     require(type(limit) is int and limit > 0, 'expected a positive token limit')
@@ -342,10 +343,23 @@ class Handler(BaseHTTPRequestHandler):
                     pass
                 self.reply({'gpus': gpus, 'mem': mem})
             elif path in ('/models', '/v1/models'):
-                self.reply({'object': 'list', 'data': [{'id': self.server.model, 'object': 'model',
-                            'created': 0, 'owned_by': 'strata',
+                # deploy patch 22/12: clients (Hermes Agent) need name/root + per-port alias
+                host = self.headers.get('Host', '')
+                port = host.rpartition(':')[2]
+                mod = {'input': ['text', 'image'] if self.server.vision else ['text'], 'output': ['text']}
+                entry = lambda mid: {'id': mid, 'name': mid, 'object': 'model', 'created': 0,
+                                     'owned_by': 'strata', 'root': self.server.model, 'modalities': mod,
+                                     'context_length': self.server.engine.ctx}
+                data = [entry(self.server.model)]
+                if port in ('8010', '8011'):
+                    data.append(entry(f'{self.server.model}-{port}'))
+                self.reply({'object': 'list', 'data': data})
+            elif path.startswith('/v1/models/') or path.startswith('/models/'):
+                mid = path.rpartition('/')[2] or self.server.model
+                self.reply({'id': mid, 'name': mid, 'object': 'model', 'created': 0, 'owned_by': 'strata',
+                            'root': self.server.model,
                             'modalities': {'input': ['text', 'image'] if self.server.vision else ['text'],
-                                           'output': ['text']}, 'context_length': self.server.engine.ctx}]})
+                                           'output': ['text']}, 'context_length': self.server.engine.ctx})
             else:
                 self.error(404, 'not found')
 
