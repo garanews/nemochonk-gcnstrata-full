@@ -164,8 +164,9 @@ def finite_number(value):
 
 
 def options(req, ctx, size):
-    require(not ('max_tokens' in req and 'max_completion_tokens' in req), 'conflicting token limits')
-    limit = req.get('max_completion_tokens', req.get('max_tokens'))
+    limit = req.get('max_completion_tokens')
+    if limit is None:
+        limit = req.get('max_tokens')
     if limit is None:
         limit = ctx - size
     require(type(limit) is int and limit > 0, 'expected a positive token limit')
@@ -342,10 +343,45 @@ class Handler(BaseHTTPRequestHandler):
                     pass
                 self.reply({'gpus': gpus, 'mem': mem})
             elif path in ('/models', '/v1/models'):
-                self.reply({'object': 'list', 'data': [{'id': self.server.model, 'object': 'model',
-                            'created': 0, 'owned_by': 'strata',
-                            'modalities': {'input': ['text', 'image'] if self.server.vision else ['text'],
-                                           'output': ['text']}, 'context_length': self.server.engine.ctx}]})
+                host_hdr = self.headers.get('Host', '')
+                port = host_hdr.split(':')[-1] if ':' in host_hdr else ''
+                data = [{
+                    'id': self.server.model,
+                    'name': self.server.model,
+                    'object': 'model',
+                    'created': 0,
+                    'owned_by': 'strata',
+                    'root': self.server.model,
+                    'modalities': {'input': ['text', 'image'] if self.server.vision else ['text'],
+                                   'output': ['text']},
+                    'context_length': self.server.engine.ctx
+                }]
+                if port in ('8010', '8011'):
+                    data.append({
+                        'id': f'{self.server.model}-{port}',
+                        'name': f'{self.server.model}-{port}',
+                        'object': 'model',
+                        'created': 0,
+                        'owned_by': 'strata',
+                        'root': self.server.model,
+                        'modalities': {'input': ['text', 'image'] if self.server.vision else ['text'],
+                                       'output': ['text']},
+                        'context_length': self.server.engine.ctx
+                    })
+                self.reply({'object': 'list', 'data': data})
+            elif path.startswith('/v1/models/') or path.startswith('/models/'):
+                req_m = path.split('/')[-1]
+                self.reply({
+                    'id': req_m or self.server.model,
+                    'name': req_m or self.server.model,
+                    'object': 'model',
+                    'created': 0,
+                    'owned_by': 'strata',
+                    'root': self.server.model,
+                    'modalities': {'input': ['text', 'image'] if self.server.vision else ['text'],
+                                   'output': ['text']},
+                    'context_length': self.server.engine.ctx
+                })
             else:
                 self.error(404, 'not found')
 
