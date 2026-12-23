@@ -163,6 +163,11 @@ def finite_number(value):
     return number
 
 
+MAX_OUTPUT_TOKENS = 350_000   # deploy 23/12: NemoChonk-Nano-95B-A7B-Preview hard generation cap;
+                                # limits above it are clipped (OpenAI-style) and the turn ends with
+                                # finish_reason='length' when the budget is exhausted.
+
+
 def options(req, ctx, size):
     limit = req.get('max_completion_tokens')          # deploy patch 22/12 limit-tolerant
     if limit is None:
@@ -199,7 +204,7 @@ def options(req, ctx, size):
         stream_options = {}
     require(type(stream) is bool and isinstance(stream_options, dict), 'invalid streaming options')
     require(type(stream_options.get('include_usage', False)) is bool, 'invalid include_usage')
-    return (min(limit, ctx - size), temp, top_p, top_k, min_p, random.Random(seed), stops,
+    return (min(limit, ctx - size, MAX_OUTPUT_TOKENS), temp, top_p, top_k, min_p, random.Random(seed), stops,
             stream, stream_options.get('include_usage', False),
             tool_policy(req))
 
