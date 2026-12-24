@@ -28,6 +28,7 @@ SAMPLING_DEFAULTS = {'temperature': 1.0, 'top_p': 1.0, 'top_k': 0, 'min_p': 0.0}
 class Server(ThreadingHTTPServer):
     # Drain workers before shutting down the subprocess.
     daemon_threads = False
+    request_queue_size = 128  # Listen backlog. The default of 5 resets bursts of clients.
 
     def __init__(self, address, engine, tok, model, keys=()):
         self.vision = None
