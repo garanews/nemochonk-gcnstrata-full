@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -24,6 +25,62 @@ class ServiceTests(unittest.TestCase):
         self.request = fixture.request
         self.server = fixture.server
         self.tok = fixture.tok
+
+    def until(self, condition):
+        deadline = time.monotonic() + 3
+        while not condition():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.005)
+
+    def in_flight(self):
+        return json.load(self.request(path='/v1/status'))['activity']['in_flight']
+
+    def send(self, data):
+        client = http.client.HTTPConnection(*self.server.server_address, timeout=10)
+        self.addCleanup(client.close)
+        client.request('POST', '/v1/chat/completions', json.dumps(data), {'X-Api-Key': 'fixture'})
+        return client
+
+    def test_burst_is_queued_and_served_in_order(self):
+        engine, order = self.server.engine, []
+        entered, release = threading.Event(), threading.Event()
+        prefill = engine.prefill
+
+        def recorded(ids, *args):
+            order.append(list(ids))
+            entered.set()
+            if not release.wait(10):
+                raise TimeoutError()
+            return prefill(ids, *args)
+
+        clients, prompts = [], []
+        with patch.object(engine, 'prefill', side_effect=recorded):
+            try:
+                for i in range(30):
+                    prompt = fixtures.chat(f'request {i}', stream=True, max_tokens=1)
+                    prompts.append(list(render(self.tok, prompt, engine.ctx)))
+                    clients.append(self.send(prompt))
+                    # Admission is not the turn: wait until it is taken or running.
+                    self.until(lambda: len(engine.waiting) + int(engine.lock.locked()) == i + 1)
+                self.assertTrue(entered.wait(2))
+                self.assertEqual(self.in_flight(), 30)
+            finally:
+                release.set()
+            for client in clients:
+                with client.getresponse() as response:
+                    self.assertEqual(response.status, 200)
+                    self.assertTrue(response.read().endswith(b'data: [DONE]\n\n'))
+        self.assertEqual(order, prompts)
+        self.assertFalse(engine.waiting)
+        self.until(lambda: self.in_flight() == 0)
+
+    @patch('serve.nemo.server.MAX_JOBS', 0)
+    def test_refusal_reads_the_body_first(self):
+        # A large body left unread turns the close into a reset.
+        client = self.send(fixtures.chat('x' * 4_000_000))
+        with client.getresponse() as response:
+            self.assertEqual(response.status, 429)
+            self.assertIn(b'server busy', response.read())
 
     @patch('serve.nemo.server.MAX_CONNECTIONS', 1)
     def test_connection_limit(self):
@@ -80,10 +137,15 @@ class ServiceTests(unittest.TestCase):
                                {'X-Api-Key': 'fixture'})
                 self.assertTrue(entered.wait(2))
                 self.assertEqual(json.load(self.request(path='/v1/status'))['activity']['in_flight'], 1)
-                self.assertEqual(self.request(fixtures.chat()).status, 429)
+                # A second request waits for the tokenizer instead of being refused.
+                waiting = self.send(fixtures.chat(stream=True))
+                self.until(lambda: self.in_flight() == 2)
                 self.assertEqual(tokenizer.call_count, 1)
             finally:
                 release.set()
+            with waiting.getresponse() as response:
+                self.assertEqual(response.status, 200)
+                self.assertTrue(response.read().endswith(b'data: [DONE]\n\n'))
             with client.getresponse() as response:
                 self.assertEqual(response.status, 200)
 

@@ -19,9 +19,9 @@ from .progress import Progress
 
 
 KEEPALIVE_S = 10.0
-MAX_CONNECTIONS = 32
-MAX_PREPARING = 2
-MAX_JOBS = 8
+MAX_CONNECTIONS = 96  # Above MAX_JOBS, so status, cancel and 429 replies still get through.
+MAX_PREPARING = 2  # Tokenizing at once; the rest wait, sparing the decode loop.
+MAX_JOBS = 64  # Running, queued and preparing.
 SAMPLING_DEFAULTS = {'temperature': 1.0, 'top_p': 1.0, 'top_k': 0, 'min_p': 0.0}
 
 
@@ -41,6 +41,8 @@ class Server(ThreadingHTTPServer):
         self.connections = set()
         self.connection_lock = threading.RLock()
         self.preparing = 0
+        self.rendering = 0
+        self.render_turn = threading.Condition()
         self.jobs = {}
         self.total = 0
         self.latest = None
@@ -68,6 +70,21 @@ class Server(ThreadingHTTPServer):
             finally:
                 with self.mutex:
                     self.progress = None
+
+    @contextmanager
+    def render_slot(self):
+        with self.render_turn:
+            while self.rendering >= MAX_PREPARING:
+                if self.stopping.is_set():
+                    raise Cancelled()
+                self.render_turn.wait(0.1)
+            self.rendering += 1
+        try:
+            yield
+        finally:
+            with self.render_turn:
+                self.rendering -= 1
+                self.render_turn.notify()
 
     def note(self, p):
       try:
@@ -362,13 +379,13 @@ class Handler(BaseHTTPRequestHandler):
         require(isinstance(obj, dict))
         return obj
 
-    def prepare(self):
-        request = self.body()
+    def prepare(self, request):
         _m = request.get('model', self.server.model)
         require(isinstance(_m, str) and (_m == self.server.model or _m.startswith(self.server.model)),
                 'unknown model')   # deploy patch: accept model-id suffixes like mistral-5-nano-8010 (Copilot LM sends the picker id)
         self.images = [] if self.server.vision else None
-        ids = render(self.server.tok, request, self.server.engine.ctx, self.images)
+        with self.server.render_slot():
+            ids = render(self.server.tok, request, self.server.engine.ctx, self.images)
         settings = options(request, self.server.engine.ctx, len(ids))
         self.job_id = 'chatcmpl-' + uuid.uuid4().hex
         self.cancel = threading.Event()
@@ -394,22 +411,27 @@ class Handler(BaseHTTPRequestHandler):
             if path not in ('/v1/chat/completions', '/chat/completions'):
                 self.error(404, 'not found')
                 return
+            # Closing with unread input resets the connection, and the client may
+            # then lose the 429. Read the body before deciding.
+            request = self.body()
             with self.server.mutex:
-                busy = (self.server.preparing >= MAX_PREPARING or
-                        len(self.server.jobs) + self.server.preparing >= MAX_JOBS)
+                busy = len(self.server.jobs) + self.server.preparing >= MAX_JOBS
                 if not busy:
                     self.server.preparing += 1
             if busy:
                 self.error(429, 'server busy')
                 return
             try:
-                ids, settings, effort = self.prepare()
+                ids, settings, effort = self.prepare(request)
             except BaseException:
                 with self.server.mutex:
                     self.server.preparing -= 1
                 raise
         except Invalid as exc:
             self.error(400, str(exc))
+            return
+        except Cancelled:
+            self.error(503, 'server stopping')
             return
         except (ValueError, RecursionError, TypeError, OverflowError):
             self.error(400, 'invalid request')

@@ -8,6 +8,7 @@ from array import array
 import subprocess
 import threading
 import time
+from collections import deque
 from contextlib import contextmanager
 
 from .chat import EngineError
@@ -73,6 +74,8 @@ class Engine:
         # token. None whenever that knowledge is uncertain.
         self._mirror = None
         self.lock = threading.Lock()
+        self.waiting = deque()
+        self.turns = threading.Condition()
         env = os.environ.copy()
         self.ram_enabled = bool(int(env.get('NEMO_RAM_MIB', '0')))
         env.pop('STRATA_API_KEY', None)
@@ -180,8 +183,23 @@ class Engine:
 
     @contextmanager
     def session(self, check):
-        while not self.lock.acquire(timeout=0.1):
-            check()
+        # A bare lock wakes waiters in arbitrary order; a long queue starves some.
+        turn = object()
+        with self.turns:
+            self.waiting.append(turn)
+        try:
+            while True:
+                with self.turns:
+                    first = self.waiting[0] is turn
+                    if not first:
+                        self.turns.wait(0.1)
+                if first and self.lock.acquire(timeout=0.1):
+                    break
+                check()
+        finally:
+            with self.turns:
+                self.waiting.remove(turn)
+                self.turns.notify_all()
         try:
             check()
             yield self
