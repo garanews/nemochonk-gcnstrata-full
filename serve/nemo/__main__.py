@@ -25,7 +25,7 @@ QUALIFIED = {
     'NEMO_BRANCH': '1',
     'NEMO_CDF': '1',
     'NEMO_CHAIN': '1',
-    'NEMO_CHUNK': '8192',
+    'NEMO_CHUNK': '16384',
     'NEMO_DSA_FUSE': '1',
     'NEMO_DSA_MQA': '4',
     'NEMO_DSA_RADIX': '1',
