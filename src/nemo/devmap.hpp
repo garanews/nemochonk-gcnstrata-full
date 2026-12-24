@@ -95,6 +95,7 @@ inline hipError_t get_props(hipDeviceProp_t* prop, int d) {
 #undef hipGetDeviceProperties
 #endif
 #define hipSetDevice(d) nemo_devmap::set_device(d)
+#define NEMO_PHYSICAL(d) nemo_devmap::phys(d)
 #define hipGetDevice(p) nemo_devmap::get_device(p)
 #define hipGetDeviceCount(p) nemo_devmap::get_device_count(p)
 #define hipGetDeviceProperties(p, d) nemo_devmap::get_props(p, d)

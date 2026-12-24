@@ -107,6 +107,10 @@ def production_config(path):
         optional_mib = mib
     else:
         optional_mib = 0
+    # Pinned, pre-faulted part of the RAM cache. Absent or 0: private mappings.
+    arena_mib = cfg.pop('ram_arena_mib', 0) if isinstance(cfg, dict) else 0
+    if type(arena_mib) is not int or not 0 <= arena_mib <= optional_mib:
+        raise ValueError('invalid RAM arena')
     if isinstance(cfg, dict) and 'vision' in cfg:
         optional['vision'] = cfg.pop('vision')
     if 'vision' in optional and 'vision_gpu' in cfg:
@@ -126,7 +130,8 @@ def production_config(path):
                 or path == '/' or os.path.normpath(path) != path or not path.isprintable()):
             raise ValueError('invalid model path')
     return argparse.Namespace(model=model, engine=cfg['exe'], model_id=cfg['model_name'],
-                              ctx=cfg['context'], host=cfg['bind'], port=cfg['port'], **optional, **({'ram_cache_mib': optional_mib} if optional_mib else {}))
+                              ctx=cfg['context'], host=cfg['bind'], port=cfg['port'], **optional, **({'ram_cache_mib': optional_mib} if optional_mib else {}),
+                              **({'ram_arena_mib': arena_mib} if arena_mib else {}))
 
 
 def parse_args(argv=None):
@@ -158,6 +163,8 @@ def parse_args(argv=None):
             production_policy(os.environ)
             if getattr(args, 'ram_cache_mib', 0):
                 os.environ['NEMO_RAM_MIB'] = str(args.ram_cache_mib)
+            if getattr(args, 'ram_arena_mib', 0):
+                os.environ['NEMO_RAM_ARENA_MIB'] = str(args.ram_arena_mib)
         except ValueError as exc:
             parser.error(str(exc))
         args.log_progress = True

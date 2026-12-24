@@ -1542,8 +1542,8 @@ void serve(Session& session) {
             if (finished) {
                 ram.completed=int(pending.size());
                 if(ram.limit && session.stages[0]->visual.rows.empty())
-                    std::fprintf(stderr,"ram source=%d lcp=%d installed=%d computed=%zu save_ms=%.3f restore_ms=%.3f replay_ms=%.3f bytes=%zu budget_evictions=%zu expired=%zu pressure=%zu allocation_failures=%zu\n",
-                        ram.source,ram.lcp,reused,pending.size()-reused,ram.save_ms,ram.restore_ms,replay_ms,ram.used,ram.evicted,ram.expired,ram.pressure,ram.alloc_failures);
+                    std::fprintf(stderr,"ram source=%d lcp=%d installed=%d computed=%zu save_ms=%.3f restore_ms=%.3f replay_ms=%.3f bytes=%zu budget_evictions=%zu expired=%zu pressure=%zu allocation_failures=%zu arena_mib=%zu/%zu fallbacks=%zu\n",
+                        ram.source,ram.lcp,reused,pending.size()-reused,ram.save_ms,ram.restore_ms,replay_ms,ram.used,ram.evicted,ram.expired,ram.pressure,ram.alloc_failures,ram.arena.busy,ram.arena.pages,ram.arena.fallbacks);
                 prompt_ready=true;
                 pending.clear();
                 std::cout<<"OK "<<reused<<std::endl;

@@ -1,19 +1,22 @@
 // Included after Session. One cache per serving graph: model, arithmetic,
 // layout and device ownership cannot change during its lifetime.
 #include "ram_radix.hpp"
+#include "ram_arena.hpp"
 struct RamCache {
     using Clock=snapshot::Clock;
     struct Slab {
         char* p;
         size_t bytes;
         size_t& used;
+        PinnedArena* arena=nullptr; // owner of p, or null for a private mapping
+        Slab(size_t n,size_t& u,PinnedArena& a,char* taken):p(taken),bytes((n+4095)&~size_t(4095)),used(u),arena(&a) {used+=bytes;}
         Slab(size_t n,size_t& u):bytes((n+4095)&~size_t(4095)),used(u) {
             p=static_cast<char*>(mmap(nullptr,bytes,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0));
             if(p==MAP_FAILED) throw std::bad_alloc();
             if(madvise(p,bytes,MADV_DONTDUMP)) { munmap(p,bytes); throw std::bad_alloc(); }
             used+=bytes;
         }
-        ~Slab() { munmap(p,bytes); used-=bytes; }
+        ~Slab() { if(arena) arena->release(p,bytes); else munmap(p,bytes); used-=bytes; }
         Slab(const Slab&)=delete;
     };
     using Memory=std::shared_ptr<Slab>;
@@ -42,6 +45,9 @@ struct RamCache {
     };
     using Entry=std::shared_ptr<Branch>;
     Session& s;
+    PinnedArena arena; // outlives every slab below
+    CopyLanes lanes;
+    size_t fresh=0;    // private bytes the current save may still map
     std::string space;
     size_t evicted=0,expired=0,pressure=0,alloc_failures=0;
     double save_ms=0,restore_ms=0,transition_ms=0;
@@ -142,6 +148,20 @@ struct RamCache {
         // plus donor and transient parking tip before READY.
         std::array<std::vector<float,PinnedAlloc<float>>,PinnedAlloc<float>::capacity> pool;
         for(auto& slot:pool) slot.resize(words);
+        if(auto opt=std::getenv("NEMO_RAM_ARENA_MIB")) {
+            int size=std::stoi(opt);
+            if(size<0 || size>mib) throw std::runtime_error("invalid RAM arena");
+            if(size) reserve(size);
+        }
+    }
+    // A missing arena only costs speed: keep serving from private mappings.
+    void reserve(size_t mib) {
+        auto start=Clock::now();
+        bool ok=memory_probe()>=(mib<<20)+16*GiB && arena.init(mib);
+        // Same privacy as the private slabs. Driver mappings may refuse the
+        // advice; they are then device mappings, which are not dumped either.
+        if(ok) { (void)madvise(arena.base,mib<<20,MADV_DONTDUMP); lanes.start(); }
+        std::fprintf(stderr,"ram arena mib=%zu active=%d lanes=%d seconds=%.3f\n",mib,int(ok),lanes.count,snapshot::elapsed(start));
     }
     static size_t rounded(size_t n) {return (n+4095)&~size_t(4095);}
     Memory allocate(size_t n) {
@@ -149,8 +169,24 @@ struct RamCache {
         // all mappings and the replacement index have been reserved.
         return std::make_shared<Slab>(n,used);
     }
+    // KV fragments and checkpoints: pinned when a run of pages is free, else
+    // a private mapping charged against the host headroom.
+    Memory payload(size_t n) {
+        if(!arena.base) return allocate(n);
+        if(auto p=arena.take(n)) {
+            try { return std::make_shared<Slab>(n,used,arena,p); }
+            catch(...) { arena.release(p,n); throw; }
+        }
+        if(rounded(n)>fresh) throw std::bad_alloc();
+        fresh-=rounded(n); ++arena.fallbacks;
+        return allocate(n);
+    }
     bool admit(const Entry& b,const Entry& parent,const Entry& donor,size_t need,std::vector<Entry>& victims) {
-        if(paused || need>limit || need>headroom) return false;
+        // Pinned pages already left MemAvailable at startup. Charge only the
+        // part of this save that cannot fit in the arena.
+        size_t spare=arena.base?arena.available():0;
+        if(paused || need>limit || (need>spare?need-spare:0)>headroom) return false;
+        fresh=headroom;
         if(used+need<=limit) return true;
         auto now=Clock::now();
         auto value=[&](const Entry& e) {
@@ -180,8 +216,17 @@ struct RamCache {
         for(auto& b:s.stages[d]->blocks) for(auto h:b->l.caches) f(h,lo,hi);
         if(!d) for(auto h:s.draft->layer.caches) f(h,std::max(0,lo-1),std::max(0,hi-1));
     }
-    void transfer(Branch& b,int from,int end,bool load,bool serial=false) {
-        if(from>=end) return;
+    // Copies one saved checkpoint out of the active session's pinned state.
+    void store(Point& point,const Checkpoint& cp) {
+        auto p=point.data->p;
+        std::memcpy(p,cp.state.data(),4*words);
+        std::memcpy(p+4*words,cp.scores.data(),4*vocab);
+        std::memcpy(p+4*(words+vocab),cp.hidden.data(),4*width);
+        point.sum=hash(p,4*(words+vocab+width));
+    }
+    struct Fresh {Point* point; const Checkpoint* source;};
+    void transfer(Branch& b,int from,int end,bool load,bool serial=false,const Fresh* todo=nullptr,int todo_n=0) {
+        if(from>=end && !todo_n) return;
         auto copy=[&](int d){
             HIP_OK(hipSetDevice(d));
             for(auto& block:b.rows) {
@@ -207,6 +252,17 @@ struct RamCache {
                 if(!load) r.sum[d]=hash(base,bytes);
             }
         };
+        if(lanes.count) {
+            // Each lane owns one GPU; whichever finishes its rows first takes
+            // the checkpoints. Nothing here allocates, so a restore may use it.
+            std::atomic<int> next{0};
+            auto job=[&](int lane) {
+                if(from<end) for(int d=0;d<4;++d) if(lanes.owner[d]==lane) copy(d);
+                for(int i;(i=next++)<todo_n;) store(*todo[i].point,*todo[i].source);
+            };
+            lanes.run(job);
+            return;
+        }
         // No thread launch/shared-state allocations beyond the restore
         // mutation barrier. A failed device copy remains fatal.
         if(load || serial) {
@@ -272,8 +328,8 @@ struct RamCache {
         std::vector<Entry> victims;
         if(!admit(b,parent,donor,need,victims)) return;
         b->ids=allocate(4*b->n);
-        for(auto& point:b->points) if(!point.data) point.data=allocate(bytes);
-        for(auto& r:b->rows) if(!r->data) r->data=allocate(r->offset[4]);
+        for(auto& point:b->points) if(!point.data) point.data=payload(bytes);
+        for(auto& r:b->rows) if(!r->data) r->data=payload(r->offset[4]);
         std::memcpy(b->ids->p,s.tokens.data(),4*b->n);
         // Build privately. No live edge ever borrows an unpublished ID slab.
         // Commit with non-allocating swaps only after all copies succeed.
@@ -298,16 +354,15 @@ struct RamCache {
             for(auto& victim:victims) entries.erase(std::find(entries.begin(),entries.end(),victim));
             evicted+=victims.size(); victims.clear();
         }
+        std::array<Fresh,8> todo; // the frontier was trimmed to eight above
+        int todo_n=0;
         for(auto& point:b->points) if(point.data.use_count()==1) {
             auto& cp=*std::find_if(s.snapshots.begin(),s.snapshots.end(),[&](auto& p){return p.pos==point.pos;});
-            auto mem=point.data;
-            std::memcpy(mem->p,cp.state.data(),4*words);
-            std::memcpy(mem->p+4*words,cp.scores.data(),4*vocab);
-            std::memcpy(mem->p+4*(words+vocab),cp.hidden.data(),4*width);
-            point.sum=hash(mem->p,bytes);
+            if(lanes.count) todo[todo_n++]={&point,&cp};
+            else store(point,cp);
         }
         // Avoid allocating async jobs after committing a forced eviction.
-        transfer(*b,start,b->n,false,replacing);
+        transfer(*b,start,b->n,false,replacing,todo.data(),todo_n);
         b->seal=identity(*b);
         radix.roots.swap(index.roots);
         entries.swap(next);
